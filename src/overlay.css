@@ -1,0 +1,9 @@
+html, body { margin: 0; height: 100%; background: transparent; overflow: hidden; }
+body { display: grid; place-items: center; font: 15px/1.4 "Microsoft JhengHei UI", "Microsoft JhengHei", system-ui, sans-serif; user-select: none; }
+#pill { display: flex; align-items: center; gap: 12px; max-width: 400px; padding: 10px 18px; border-radius: 12px; background: #1d1f21; color: #f2f4f4; border: 1px solid #565e62; }
+#pill[data-state="idle"] { visibility: hidden; }
+#pill[data-state="error"] { border-color: #ff8a80; }
+#bars { display: flex; align-items: center; gap: 3px; height: 22px; }
+#bars i { width: 3px; height: 100%; border-radius: 2px; background: #6fd3c0; transform: scaleY(0.15); transition: transform 60ms linear; }
+#pill:not([data-state="recording"]):not([data-state="latched"]) #bars { display: none; }
+@media (prefers-reduced-motion: reduce) { #bars i { transition: none; } }
