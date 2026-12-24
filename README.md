@@ -5,6 +5,10 @@
 
 完整的操作、設定和 API 金鑰申請步驟，請看 `app\使用說明.html`。
 
+## 下載
+
+到 [Releases](https://github.com/tad0616/TadIME/releases/latest) 下載安裝檔執行。需要 64 位元的 Windows 10 或 11。
+
 ## 使用
 
 1. 執行 `app\TadIME.exe`（`WebView2Loader.dll` 和 `engine` 資料夾要放在一起）。
@@ -49,9 +53,17 @@
 
 聽寫規則在 `src-tauri/src/gemini.rs` 的 `PROMPT`，修正選字的規則在 `FIX_PROMPT`，用說的修改在 `EDIT_PROMPT`。
 
-## 打包給別人
+## 發布新版
 
-安裝檔由 [NSIS](https://nsis.sourceforge.io) 產生，內容取自 `app/`。更新 `app/` 裡的檔案後執行：
+1. 更新 `app/` 裡的程式和使用說明，版本號要和 `package.json` 一致。
+2. 提交後加上標籤並推送：
+
+       git tag v0.4.1
+       git push origin main v0.4.1
+
+GitHub 會自動打包安裝檔，在 Windows 上試裝、試開、更新、移除，全部通過才發布到 [Releases](https://github.com/tad0616/TadIME/releases)。設定在 `.github/workflows/release.yml`。
+
+想在自己的電腦打包時，安裝 [NSIS](https://nsis.sourceforge.io) 後執行：
 
     makensis -DVERSION=0.4.1 installer/TadIME.nsi
 

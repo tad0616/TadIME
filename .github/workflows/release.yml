@@ -1,0 +1,127 @@
+# 推送 v0.4.1 這樣的標籤時，自動打包安裝檔、在 Windows 上試裝，全部通過才發布到 Releases。
+# 也可以在 GitHub 的 Actions 頁面手動執行，這時只測試、不發布。
+name: 發布安裝檔
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+defaults:
+  run:
+    shell: pwsh
+
+jobs:
+  release:
+    name: 打包、試裝、發布
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: 確認版本號一致
+        run: |
+          $version = (Get-Content package.json -Raw | ConvertFrom-Json).version
+          $exe = (Get-Item app/TadIME.exe).VersionInfo.ProductVersion
+          "package.json：$version，TadIME.exe：$exe，標籤：$env:GITHUB_REF_NAME"
+          if ("$exe".Trim() -ne $version) { throw "app/TadIME.exe 不是 $version 版" }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -ne "v$version") { throw "標籤應該是 v$version" }
+          if (-not (Get-Content app/使用說明.html -Raw).Contains("（版本 $version）")) { throw "使用說明還不是 $version 版" }
+          "VERSION=$version" >> $env:GITHUB_ENV
+          "SETUP=TadIME-Setup-$version.exe" >> $env:GITHUB_ENV
+          "DIR=$env:LOCALAPPDATA\Programs\TadIME" >> $env:GITHUB_ENV
+
+      - name: 準備 NSIS
+        run: |
+          $nsis = "${env:ProgramFiles(x86)}\NSIS"
+          if (-not (Test-Path "$nsis\makensis.exe")) { choco install nsis -y --no-progress }
+          if (-not (Test-Path "$nsis\makensis.exe")) { throw "找不到 NSIS" }
+          $nsis >> $env:GITHUB_PATH
+
+      - name: 準備 WebView2
+        run: |
+          $id = '{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          $key = "HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\$id"
+          if (Test-Path $key) { "已安裝 $((Get-ItemProperty $key).pv)"; exit 0 }
+          Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile "$env:RUNNER_TEMP\webview2.exe"
+          Start-Process "$env:RUNNER_TEMP\webview2.exe" -ArgumentList '/silent', '/install' -Wait
+
+      - name: 產生安裝檔
+        run: |
+          makensis -WX -V3 "-DVERSION=$env:VERSION" installer/TadIME.nsi
+          if ($LASTEXITCODE) { throw "打包失敗" }
+          Get-Item $env:SETUP | Select-Object Name, Length
+
+      - name: 試裝
+        run: |
+          $p = Start-Process ".\$env:SETUP" -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode) { throw "安裝程式回報錯誤 $($p.ExitCode)" }
+          foreach ($f in 'TadIME.exe', 'WebView2Loader.dll', '使用說明.html', 'engine\breeze-engine.exe', 'engine\LICENSES.txt', 'uninstall.exe') {
+            if (-not (Test-Path "$env:DIR\$f")) { throw "沒有安裝到 $f" }
+          }
+          $reg = Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TadIME'
+          if ($reg.DisplayVersion -ne $env:VERSION) { throw "解除安裝資訊的版本不對" }
+          $menu = Join-Path ([Environment]::GetFolderPath('Programs')) 'TadIME'
+          if ((Get-ChildItem $menu -Filter *.lnk).Count -ne 2) { throw "開始選單捷徑不對" }
+          "安裝正常"
+
+      - name: 試開程式
+        run: |
+          Add-Type -Namespace Win32 -Name User32 -MemberDefinition @'
+          [DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern IntPtr FindWindowW(string cls, string title);
+          [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
+          '@
+          $app = Start-Process "$env:DIR\TadIME.exe" -PassThru
+          "APP_PID=$($app.Id)" >> $env:GITHUB_ENV
+          # 還沒有金鑰，所以應該會自己跳出設定視窗
+          $title = "TadIME 設定（$env:VERSION）"
+          foreach ($i in 1..30) {
+            Start-Sleep 1
+            if ($app.HasExited) { throw "TadIME 打開後就結束了（代碼 $($app.ExitCode)）" }
+            $window = [Win32.User32]::FindWindowW([NullString]::Value, $title)
+            if ($window -ne [IntPtr]::Zero -and [Win32.User32]::IsWindowVisible($window)) { "設定視窗已出現：$title"; exit 0 }
+          }
+          throw "30 秒內沒有出現設定視窗"
+
+      - name: 程式開著時更新
+        run: |
+          $p = Start-Process ".\$env:SETUP" -ArgumentList '/S' -Wait -PassThru
+          if ($p.ExitCode) { throw "更新時安裝程式回報錯誤 $($p.ExitCode)" }
+          if (Get-Process -Id $env:APP_PID -ErrorAction SilentlyContinue) { throw "舊的 TadIME 沒有結束" }
+          if (-not (Test-Path "$env:DIR\TadIME.exe")) { throw "更新後找不到 TadIME.exe" }
+          "更新正常"
+
+      - name: 試移除
+        run: |
+          Start-Process "$env:DIR\uninstall.exe" -ArgumentList '/S' -Wait
+          # 移除程式會先複製自己再執行，所以要等一下
+          foreach ($i in 1..30) { if (-not (Test-Path $env:DIR)) { break }; Start-Sleep 1 }
+          if (Test-Path $env:DIR) { throw "移除後還有檔案：$((Get-ChildItem $env:DIR -Recurse).Name -join '、')" }
+          if (Test-Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TadIME') { throw "解除安裝資訊沒有清除" }
+          if (Test-Path (Join-Path ([Environment]::GetFolderPath('Programs')) 'TadIME')) { throw "開始選單捷徑沒有清除" }
+          "移除正常"
+
+      - name: 發布到 Releases
+        if: github.ref_type == 'tag'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 說明直接取自使用說明的版本紀錄
+          $html = Get-Content app/使用說明.html -Raw
+          $m = [regex]::Match($html, "<dt>$([regex]::Escape($env:VERSION))（[^<]*</dt>\s*<dd>(.*?)</dd>", 'Singleline')
+          if (-not $m.Success) { throw "使用說明的版本紀錄還沒寫 $env:VERSION" }
+          $notes = @(
+            $m.Groups[1].Value.Trim()
+            ''
+            "下載下面的 **$env:SETUP** 執行即可，不需要系統管理員權限。已經安裝過的話會直接更新，設定都會保留。"
+            ''
+            '學校或公務電腦請先詢問資訊單位。學生個資和應保密的內容，不要用雲端模式輸入。'
+            ''
+            "SHA-256：``$((Get-FileHash $env:SETUP -Algorithm SHA256).Hash.ToLower())``"
+          )
+          $notes | Set-Content notes.md -Encoding utf8
+          gh release create "v$env:VERSION" $env:SETUP --title "TadIME $env:VERSION" --notes-file notes.md --verify-tag
+          if ($LASTEXITCODE) { throw "發布失敗" }
