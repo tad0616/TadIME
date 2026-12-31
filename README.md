@@ -15,7 +15,12 @@
 2. 到 <https://aistudio.google.com> 取得 Gemini API 金鑰，貼到設定視窗，按「儲存並測試」。
 3. 在「試用區」試一次。
 
-語音也可以改用本機 Breeze：在設定的「語音辨識」切換，下載模型（1.1 GB）後就不需要金鑰和網路。目前只聽寫，不整理文字；修正選字仍用 Gemini。
+語音也可以改用本機辨識，在設定的「語音辨識」切換，下載模型後就不需要金鑰和網路。目前只聽寫，不整理文字；修正選字仍用 Gemini。
+
+- **本機 Breeze**（1.1 GB）：為台灣華語調校，建議有獨立顯卡。
+- **輕量本機 TinyASR**（39 MB，測試版）：只用 CPU，一般電腦就可以。
+
+設定最下面的「比較辨識方式」，可以用同一段錄音比較各種方式的結果。
 
 | 操作 | 結果 |
 | --- | --- |
@@ -56,16 +61,17 @@
 ## 發布新版
 
 1. 更新 `app/` 裡的程式和使用說明，版本號要和 `package.json` 一致。
-2. 提交後加上標籤並推送：
+2. 提交後先推送程式，再推送標籤：
 
-       git tag v0.4.1
-       git push origin main v0.4.1
+       git push origin main
+       git tag v0.5.0
+       git push origin v0.5.0
 
 GitHub 會自動打包安裝檔，在 Windows 上試裝、試開、更新、移除，全部通過才發布到 [Releases](https://github.com/tad0616/TadIME/releases)。設定在 `.github/workflows/release.yml`。
 
 想在自己的電腦打包時，安裝 [NSIS](https://nsis.sourceforge.io) 後執行：
 
-    makensis -DVERSION=0.4.1 installer/TadIME.nsi
+    makensis -DVERSION=0.5.0 installer/TadIME.nsi
 
 安裝檔和 `app/` 都不含金鑰、常用詞和設定，這些只存在各人的 Windows 帳號裡。
 
@@ -80,4 +86,4 @@ GitHub 會自動打包安裝檔，在 Windows 上試裝、試開、更新、移�
 
 本專案採 [MIT License](LICENSE)。
 
-使用到的 whisper.cpp 也是 MIT 授權，聲明在 `app/engine/LICENSES.txt`。語音模型 Breeze ASR 25 由 MediaTek Research 發布，採 Apache License 2.0，由使用者自行下載，不包含在本專案裡。
+使用到的 whisper.cpp 也是 MIT 授權。輕量本機辨識使用 [TinyASR](https://github.com/dkaraush/tinyasr)，採 Apache License 2.0，原始碼放在 `src-tauri/vendor/tinyasr`。聲明都在 `app/engine/LICENSES.txt`。語音模型 Breeze ASR 25 由 MediaTek Research 發布，採 Apache License 2.0，由使用者自行下載，不包含在本專案裡。TinyASR 的模型也是。

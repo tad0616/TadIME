@@ -12,6 +12,7 @@ interface Settings {
   autostart: boolean;
 }
 
+/** 本機模型的狀態 */
 type Local =
   | { state: "missing" | "verifying" | "stopped" | "starting" }
   | { state: "downloading"; percent: number }
@@ -32,12 +33,10 @@ const autostart = $<HTMLInputElement>("autostart");
 const saveStatus = $("save-status");
 const engineForm = $<HTMLFormElement>("engine-form");
 const engine = engineForm.elements.namedItem("engine") as RadioNodeList;
-const localStatus = $("local-status");
-const progress = $<HTMLProgressElement>("local-progress");
-const download = $<HTMLButtonElement>("download");
 let hasKey = false;
 let loadedOk = false;
-let modelReady = false;
+
+const NAMES: Record<string, string> = { cloud: "雲端 Gemini", local: "本機 Breeze", tiny: "輕量本機 TinyASR" };
 
 function say(el: HTMLElement, text: string, error = false) {
   el.textContent = text;
@@ -58,41 +57,68 @@ function showKeys() {
   }
 }
 
-function showLocal(v: Local) {
-  const text = {
-    missing: "要先下載模型，只要下載一次。",
-    downloading: "下載中，完成後會自動切換到本機。中斷的話，下次會接續。",
-    verifying: "檢查檔案中…",
-    stopped: "模型已下載。",
-    starting: "載入模型中…",
-    ready: v.state === "ready" ? `可以使用了。執行於 ${v.device}` : "",
-    error: v.state === "error" ? v.message : "",
-  }[v.state];
-  // 進度每 1% 更新一次，文字沒變就不要重寫，免得螢幕報讀器一直唸
-  if (localStatus.textContent !== text) say(localStatus, text, v.state === "error");
-  progress.hidden = v.state !== "downloading";
-  if (v.state === "downloading") progress.value = v.percent;
-  download.hidden = v.state !== "missing" && !(v.state === "error" && !modelReady);
-  if (v.state === "stopped" || v.state === "starting" || v.state === "ready") modelReady = true;
+/** 一個本機模型的狀態、進度和下載按鈕。id 同時是辨識方式的代號和畫面元素的開頭。 */
+function modelBox(id: "local" | "tiny", stopped: string) {
+  const status = $(`${id}-status`);
+  const progress = $<HTMLProgressElement>(`${id}-progress`);
+  const download = $<HTMLButtonElement>(`${id}-download`);
+  let installed = false;
+
+  const show = (v: Local) => {
+    const text = {
+      missing: "要先下載模型，只要下載一次。",
+      downloading: "下載中，完成後會自動切換過來。中斷的話，下次會接續。",
+      verifying: "檢查檔案中…",
+      stopped,
+      starting: "載入模型中…",
+      ready: v.state === "ready" ? `可以使用了。執行於 ${v.device}` : "",
+      error: v.state === "error" ? v.message : "",
+    }[v.state];
+    // 進度每 1% 更新一次，文字沒變就不要重寫，免得螢幕報讀器一直唸
+    if (status.textContent !== text) say(status, text, v.state === "error");
+    progress.hidden = v.state !== "downloading";
+    if (v.state === "downloading") progress.value = v.percent;
+    if (v.state === "stopped" || v.state === "starting" || v.state === "ready") installed = true;
+    download.hidden = installed || (v.state !== "missing" && v.state !== "error");
+  };
+
+  download.addEventListener("click", () => {
+    invoke("download_model", { engine: id }).then(
+      () => {
+        engine.value = id;
+        showEngine();
+        suggestCloud();
+        return save();
+      },
+      () => {}, // 失敗原因由狀態事件顯示
+    );
+  });
+  void listen<Local>(id, (e) => show(e.payload));
+  return show;
 }
+const showLocal = modelBox("local", "模型已下載。");
+const showTiny = modelBox("tiny", "可以使用了。用處理器（CPU）執行。");
+
 const words = () => vocabulary.value.split("\n").map((w) => w.trim()).filter(Boolean);
 
 function showEngine() {
   // 只顯示圓點，不把金鑰傳到畫面上
   $("key-form").classList.toggle("stored", hasKey);
   keyInput.placeholder = hasKey ? "●".repeat(16) : "";
-  const local = engine.value === "local";
+  const local = engine.value !== "cloud";
   if (hasKey) say(keyStatus, "✓ 已設定金鑰。要更換時，直接貼上新的。");
   else if (local) say(keyStatus, "本機辨識不需要金鑰，修正選字和用說的修改才會用到。");
   else say(keyStatus, "還沒有金鑰。申請方法請按右上角的「使用說明」。");
 }
 
 async function load() {
-  const loaded = await invoke<{ settings: Settings; hasKey: boolean; local: Local; version: string }>("get_settings");
+  const loaded = await invoke<{ settings: Settings; hasKey: boolean; local: Local; tiny: Local; version: string }>("get_settings");
   const { settings } = loaded;
   hasKey = loaded.hasKey;
   engine.value = settings.engine;
   showLocal(loaded.local);
+  showTiny(loaded.tiny);
+  suggestCloud();
   $("version").textContent = `版本 ${loaded.version}`;
   hotkey.value = settings.hotkey;
   fixkey.value = settings.fixkey;
@@ -194,21 +220,75 @@ $("import").addEventListener("click", async () => {
 
 engineForm.addEventListener("change", () => {
   showEngine();
+  suggestCloud();
   void save();
 });
-download.addEventListener("click", () => {
-  invoke("download_model").then(
-    () => {
-      engine.value = "local";
-      showEngine();
-      return save();
-    },
-    () => {}, // 失敗原因由 local 事件顯示
-  );
+void listen<{ engine: string; audio: number; took: number }>("timing", ({ payload: t }) => {
+  say($("timing"), `${NAMES[t.engine] ?? NAMES.cloud}：錄音 ${t.audio.toFixed(1)} 秒，處理 ${t.took.toFixed(1)} 秒`);
 });
-void listen<Local>("local", (e) => showLocal(e.payload));
-void listen<{ local: boolean; audio: number; took: number }>("timing", ({ payload: t }) => {
-  say($("timing"), `${t.local ? "本機 Breeze" : "雲端 Gemini"}：錄音 ${t.audio.toFixed(1)} 秒，處理 ${t.took.toFixed(1)} 秒`);
+
+// 比較辨識方式
+type Compare =
+  | { state: "recording" | "done" }
+  | { state: "working"; engine: string }
+  | { state: "result"; engine: string; text: string | null; error: string | null; took: number }
+  | { state: "error"; message: string };
+
+const compareCloud = $<HTMLInputElement>("compare-cloud");
+const compareButton = $<HTMLButtonElement>("compare-button");
+const compareStatus = $("compare-status");
+const compareResults = $("compare-results");
+let phase: "idle" | "recording" | "busy" = "idle";
+
+/** 平常就用雲端的人才預先勾選；選本機的人可能不想把錄音送出去。 */
+function suggestCloud() {
+  compareCloud.checked = engine.value === "cloud";
+}
+
+function setPhase(next: typeof phase) {
+  phase = next;
+  compareButton.textContent = next === "recording" ? "停止並比較" : "開始錄音";
+  // 不用 disabled，否則用鍵盤操作的人會失去焦點
+  compareButton.setAttribute("aria-disabled", String(next === "busy"));
+}
+
+compareButton.addEventListener("click", () => {
+  if (phase === "busy") return;
+  if (phase === "recording") {
+    void invoke("compare_stop");
+  } else {
+    compareResults.replaceChildren();
+    say(compareStatus, "");
+    void invoke("compare_start", { cloud: compareCloud.checked });
+  }
+  setPhase("busy");
+});
+
+void listen<Compare>("compare", ({ payload: p }) => {
+  switch (p.state) {
+    case "recording":
+      setPhase("recording");
+      return say(compareStatus, "錄音中，說完按「停止並比較」。最長 1 分鐘。");
+    case "working":
+      setPhase("busy");
+      return say(compareStatus, `${NAMES[p.engine]} 辨識中…`);
+    case "result": {
+      const name = document.createElement("dt");
+      const took = document.createElement("span");
+      const text = document.createElement("dd");
+      name.textContent = NAMES[p.engine];
+      took.textContent = `${p.took.toFixed(1)} 秒`;
+      name.append(took);
+      say(text, p.error ?? p.text ?? "（沒有聽到說話）", p.error !== null);
+      return compareResults.append(name, text);
+    }
+    case "done":
+      setPhase("idle");
+      return say(compareStatus, "比較完成。");
+    case "error":
+      setPhase("idle");
+      return say(compareStatus, p.message, true);
+  }
 });
 
 load().catch((e) => {

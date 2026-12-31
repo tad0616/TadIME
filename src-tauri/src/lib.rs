@@ -1,11 +1,13 @@
 mod accent;
 mod audio;
+mod compare;
 mod fix;
 mod gemini;
 mod local;
 mod session;
 mod settings;
 mod system;
+mod tiny;
 mod vocab;
 
 use audio::Recorder;
@@ -23,6 +25,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WindowEvent};
 use tauri_plugin_autostart::ManagerExt;
 use tauri_plugin_dialog::DialogExt;
+use tiny::Tiny;
 
 /// 單次錄音上限。內嵌音訊的請求不能超過 20 MB。
 const MAX_RECORDING: Duration = Duration::from_secs(5 * 60);
@@ -35,9 +38,34 @@ struct App {
     last_original: Mutex<Option<String>>,
     /// 辨識失敗的錄音留著，可以從系統匣重試
     failed: Mutex<Option<Vec<f32>>>,
+    /// 本機 Breeze
     local: Local,
+    /// 輕量本機 TinyASR
+    tiny: Tiny,
+    comparing: compare::Comparing,
     /// 每次處理的編號；取消時加一，晚到的結果就會被丟掉
     job: AtomicU64,
+}
+
+impl App {
+    /// 用選定的本機模型辨識。
+    fn listen_locally(&self, s: &Settings, samples: &[f32]) -> Result<Option<String>, String> {
+        if s.engine == "tiny" {
+            self.tiny.transcribe(samples, &s.vocabulary)
+        } else {
+            self.local.transcribe(samples, &s.vocabulary)
+        }
+    }
+
+    /// 釋放沒有選用的本機模型。
+    fn release_unused(&self, engine: &str) {
+        if engine != "local" {
+            self.local.stop();
+        }
+        if engine != "tiny" {
+            self.tiny.unload();
+        }
+    }
 }
 
 #[derive(Clone, Serialize)]
@@ -68,6 +96,7 @@ struct Loaded {
     settings: Settings,
     has_key: bool,
     local: View,
+    tiny: View,
     version: &'static str,
 }
 
@@ -77,6 +106,7 @@ fn get_settings(app: State<App>) -> Loaded {
         settings: app.settings.lock().unwrap().clone(),
         has_key: settings::api_key().is_some(),
         local: app.local.view(),
+        tiny: app.tiny.view(),
         version: env!("CARGO_PKG_VERSION"),
     }
 }
@@ -90,32 +120,38 @@ fn save_settings(handle: AppHandle, app: State<App>, settings: Settings) -> Resu
         let r = if settings.autostart { auto.enable() } else { auto.disable() };
         r.map_err(|e| format!("無法變更自動啟動：{e}"))?;
     }
-    let local = settings.is_local();
-    let changed = std::mem::replace(&mut *app.settings.lock().unwrap(), settings).is_local() != local;
-    if changed {
-        switch_engine(&handle, local);
+    let engine = settings.engine.clone();
+    let before = std::mem::replace(&mut *app.settings.lock().unwrap(), settings).engine;
+    if before != engine {
+        switch_engine(&handle, engine);
     }
     Ok(())
 }
 
-/// 切到本機時先把模型載入，切回雲端時釋放顯卡記憶體。
-fn switch_engine(app: &AppHandle, local: bool) {
+/// 先載入選用的本機模型，並釋放另一個占用的記憶體。
+fn switch_engine(app: &AppHandle, engine: String) {
     let app = app.clone();
     std::thread::spawn(move || {
-        let engine = &app.state::<App>().local;
-        if !local {
-            engine.stop();
-        } else if engine.installed() {
-            let _ = engine.start(); // 失敗原因會顯示在設定畫面
+        let state = app.state::<App>();
+        state.release_unused(&engine);
+        // 載入失敗的原因，會顯示在設定畫面或下次說話時
+        if engine == "local" && state.local.installed() {
+            let _ = state.local.start();
+        } else if engine == "tiny" && state.tiny.installed() {
+            let _ = state.tiny.load();
         }
     });
 }
 
 #[tauri::command(async)]
-fn download_model(handle: AppHandle, app: State<App>) -> Result<(), String> {
-    app.local.download()?;
-    if app.settings.lock().unwrap().is_local() {
-        switch_engine(&handle, true);
+fn download_model(handle: AppHandle, app: State<App>, engine: String) -> Result<(), String> {
+    if engine == "tiny" {
+        app.tiny.download()?;
+    } else {
+        app.local.download()?;
+    }
+    if app.settings.lock().unwrap().engine == engine {
+        switch_engine(&handle, engine);
     }
     Ok(())
 }
@@ -206,7 +242,7 @@ fn place_overlay(app: &AppHandle) {
 
 #[derive(Clone, Serialize)]
 struct Timing {
-    local: bool,
+    engine: String,
     audio: f32,
     took: f32,
 }
@@ -215,14 +251,14 @@ fn recognize(app: &AppHandle, samples: &[f32]) -> Result<Option<String>, String>
     let state = app.state::<App>();
     let s = state.settings.lock().unwrap().clone();
     let started = Instant::now();
-    let text = if s.is_local() {
-        state.local.transcribe(samples, &s.vocabulary)?
-    } else {
+    let text = if s.is_cloud() {
         let key = settings::api_key().ok_or("還沒設定 API 金鑰")?;
         gemini::transcribe(&key, &s, &audio::to_wav(samples))?
+    } else {
+        state.listen_locally(&s, samples)?
     };
     let timing = Timing {
-        local: s.is_local(),
+        engine: s.engine,
         audio: samples.len() as f32 / audio::RATE as f32,
         took: started.elapsed().as_secs_f32(),
     };
@@ -232,10 +268,10 @@ fn recognize(app: &AppHandle, samples: &[f32]) -> Result<Option<String>, String>
 
 /// 現在的辨識方式還缺金鑰或模型嗎？
 fn needs_setup(app: &App) -> bool {
-    if app.settings.lock().unwrap().is_local() {
-        !app.local.installed()
-    } else {
-        settings::api_key().is_none()
+    match app.settings.lock().unwrap().engine.as_str() {
+        "local" => !app.local.installed(),
+        "tiny" => !app.tiny.installed(),
+        _ => settings::api_key().is_none(),
     }
 }
 
@@ -506,12 +542,12 @@ fn edit_selection(app: &AppHandle, id: u64, target: isize, selection: Selection,
         let key = settings::api_key().ok_or("還沒設定 API 金鑰")?;
         let s = state.settings.lock().unwrap().clone();
         let text = original.trim();
-        let edited = if s.is_local() {
-            // 選了本機辨識，錄音就不送出去，只送辨識後的文字
-            let spoken = state.local.transcribe(samples, &s.vocabulary)?.ok_or("沒有聽到說話")?;
-            gemini::edit(&key, &s, text, gemini::Instruction::Text(&spoken))?
-        } else {
+        let edited = if s.is_cloud() {
             gemini::edit(&key, &s, text, gemini::Instruction::Audio(&audio::to_wav(samples)))?
+        } else {
+            // 選了本機辨識，錄音就不送出去，只送辨識後的文字
+            let spoken = state.listen_locally(&s, samples)?.ok_or("沒有聽到說話")?;
+            gemini::edit(&key, &s, text, gemini::Instruction::Text(&spoken))?
         };
         let edited = edited.ok_or("聽不出要怎麼改，請再說一次")?;
         Ok::<_, String>((fix::restore_layout(&original, &edited), original))
@@ -658,7 +694,7 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_autostart::Builder::new().build())
         .plugin(tauri_plugin_dialog::init())
-        .invoke_handler(tauri::generate_handler![get_settings, save_settings, set_api_key, download_model, export_vocabulary, import_vocabulary, open_help])
+        .invoke_handler(tauri::generate_handler![get_settings, save_settings, set_api_key, download_model, export_vocabulary, import_vocabulary, open_help, compare::compare_start, compare::compare_stop])
         .on_window_event(|w, e| {
             // 關閉設定視窗只是收到系統匣
             if let WindowEvent::CloseRequested { api, .. } = e {
@@ -677,20 +713,22 @@ pub fn run() {
             let path = app.path().app_config_dir()?.join("settings.json");
             let settings = Settings::load(&path);
             system::set_keys(&settings.hotkey, &settings.editkey, &settings.fixkey);
-            let local = {
-                let exe = std::env::current_exe()?.with_file_name("engine").join("breeze-engine.exe");
+            let notify = |event: &'static str| {
                 let handle = handle.clone();
-                let notify = move |v: View| drop(handle.emit_to("settings", "local", v));
-                Local::new(exe, app.path().app_local_data_dir()?.join("models"), Box::new(notify))
+                Box::new(move |v: View| drop(handle.emit_to("settings", event, v)))
             };
-            let use_local = settings.is_local();
+            let models = app.path().app_local_data_dir()?.join("models");
+            let exe = std::env::current_exe()?.with_file_name("engine").join("breeze-engine.exe");
+            let engine = settings.engine.clone();
             app.manage(App {
                 path,
                 settings: Mutex::new(settings),
                 last_text: Mutex::new(None),
                 last_original: Mutex::new(None),
                 failed: Mutex::new(None),
-                local,
+                local: Local::new(exe, models.clone(), notify("local")),
+                tiny: Tiny::new(models, notify("tiny")),
+                comparing: Default::default(),
                 job: AtomicU64::new(0),
             });
             // 視窗一定要在上面的狀態準備好之後才建立。
@@ -709,9 +747,7 @@ pub fn run() {
             if replacing.is_some() || needs_setup(&app.state::<App>()) {
                 show_settings(&handle);
             }
-            if use_local {
-                switch_engine(&handle, true);
-            }
+            switch_engine(&handle, engine);
 
             let (tx, rx) = channel();
             let (key_tx, key_rx) = channel();

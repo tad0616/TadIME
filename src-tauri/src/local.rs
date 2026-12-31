@@ -1,4 +1,4 @@
-//! 本機語音辨識：下載 Breeze ASR 25 模型，並管理辨識引擎（engine/breeze-engine.exe）。
+//! 本機 Breeze 語音辨識：下載 Breeze ASR 25 模型，並管理辨識引擎（engine/breeze-engine.exe）。
 //! 引擎是獨立程式，只透過標準輸入輸出溝通；格式見 engine/main.cpp。
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -47,7 +47,7 @@ impl Drop for Engine {
     }
 }
 
-type OnChange = Box<dyn Fn(View) + Send + Sync>;
+pub type OnChange = Box<dyn Fn(View) + Send + Sync>;
 
 pub struct Local {
     exe: PathBuf,
@@ -223,7 +223,7 @@ fn exchange(e: &mut Engine, prompt: &str, samples: &[f32]) -> io::Result<String>
 }
 
 /// 下載到 part；檔案已有一部分時從中斷處接續。
-fn fetch(url: &str, part: &Path, size: u64, progress: impl Fn(u64)) -> Result<(), String> {
+pub fn fetch(url: &str, part: &Path, size: u64, progress: impl Fn(u64)) -> Result<(), String> {
     let net = |_| "下載中斷，請檢查網路後再按一次，會從中斷處繼續".to_string();
     let mut done = fs::metadata(part).map(|m| m.len()).unwrap_or(0);
     if done > size {
@@ -270,7 +270,7 @@ fn fetch(url: &str, part: &Path, size: u64, progress: impl Fn(u64)) -> Result<()
     }
 }
 
-fn sha256(path: &Path) -> io::Result<String> {
+pub fn sha256(path: &Path) -> io::Result<String> {
     let mut h = Sha256::new();
     io::copy(&mut File::open(path)?, &mut h)?;
     Ok(format!("{:x}", h.finalize()))

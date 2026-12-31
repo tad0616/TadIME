@@ -4,7 +4,7 @@ use std::path::Path;
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
-    /// 語音辨識用 "cloud"（Gemini）或 "local"（Breeze）
+    /// 語音辨識用 "cloud"（Gemini）、"local"（Breeze）或 "tiny"（TinyASR）
     pub engine: String,
     pub hotkey: String,
     /// 修正選字鍵；"none" 代表不使用
@@ -34,8 +34,9 @@ impl Default for Settings {
 }
 
 impl Settings {
-    pub fn is_local(&self) -> bool {
-        self.engine == "local"
+    /// 錄音會不會離開電腦
+    pub fn is_cloud(&self) -> bool {
+        !matches!(self.engine.as_str(), "local" | "tiny")
     }
 
     pub fn load(path: &Path) -> Self {

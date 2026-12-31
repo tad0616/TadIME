@@ -31,10 +31,19 @@
             <input type="radio" name="engine" value="local" />
             <span>本機 Breeze<small>不用金鑰和網路，錄音不離開電腦。目前只聽寫，不整理文字。</small></span>
           </label>
-          <div id="local-box">
+          <div id="local-box" class="model">
             <p id="local-status" class="hint" role="status"></p>
-            <progress id="local-progress" max="100" aria-label="模型下載進度" hidden></progress>
-            <button id="download" type="button" hidden>下載模型（1.1 GB）</button>
+            <progress id="local-progress" max="100" aria-label="Breeze 模型下載進度" hidden></progress>
+            <button id="local-download" type="button" hidden>下載模型（1.1 GB）</button>
+          </div>
+          <label class="option">
+            <input type="radio" name="engine" value="tiny" />
+            <span>輕量本機 TinyASR（測試版）<small>不用金鑰、網路和獨立顯卡，錄音不離開電腦。有標點，但不整理文字。</small></span>
+          </label>
+          <div id="tiny-box" class="model">
+            <p id="tiny-status" class="hint" role="status"></p>
+            <progress id="tiny-progress" max="100" aria-label="輕量本機模型下載進度" hidden></progress>
+            <button id="tiny-download" type="button" hidden>下載模型（39 MB）</button>
           </div>
         </fieldset>
       </form>
@@ -99,7 +108,7 @@
         <details id="advanced">
           <summary>給 AI 的額外要求（選填）</summary>
           <textarea id="instructions" rows="3" maxlength="1000" aria-label="給 AI 的額外要求" aria-describedby="instructions-hint"></textarea>
-          <p id="instructions-hint" class="hint">會附加在內建規則後面，例如「數字用阿拉伯數字」「句尾不要加句號」。用於雲端 Gemini、修正選字和用說的修改，本機 Breeze 不會用到。</p>
+          <p id="instructions-hint" class="hint">會附加在內建規則後面，例如「數字用阿拉伯數字」「句尾不要加句號」。用於雲端 Gemini、修正選字和用說的修改，本機辨識不會用到。</p>
         </details>
 
         <label class="check"><input id="autostart" type="checkbox" /> 開機時自動啟動</label>
@@ -109,6 +118,15 @@
       <label for="try">試用區</label>
       <textarea id="try" rows="3">這釋我的書，請你在看一次。</textarea>
       <p id="timing" class="hint" role="status"></p>
+
+      <details id="compare">
+        <summary>比較辨識方式</summary>
+        <p class="hint">錄一次音，看看每種辨識方式各聽成什麼。只會比較已經設定好的方式。</p>
+        <label class="check"><input id="compare-cloud" type="checkbox" /> 也比較雲端 Gemini（錄音會送到 Google）</label>
+        <button id="compare-button" type="button">開始錄音</button>
+        <p id="compare-status" class="hint" role="status"></p>
+        <dl id="compare-results"></dl>
+      </details>
     </main>
     <script type="module" src="/src/settings.ts"></script>
   </body>
